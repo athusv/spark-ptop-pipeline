@@ -1,0 +1,19 @@
+{
+  "modo": "serial",
+  "master": "local[*]",
+  "camada1": {
+    "leitura_limpeza": 2.25,
+    "snap": 29.2,
+    "pontuacao_agrupamento": 0.87,
+    "crimes": 30647,
+    "esquinas": 7811
+  },
+  "camada2": {
+    "candidatas": 1581,
+    "visibilidade_s": 628.6,
+    "mds_redist_montagem_s": 571.33,
+    "matriz_s": 0.27,
+    "numVertex": 637
+  },
+  "tempo_total_s": 1233.36
+}

@@ -1,0 +1,58 @@
+% ============================================================================
+% sbc-template.sty  —  Estilo no padrao SBC (reproducao autocontida)
+% Layout de artigos da Sociedade Brasileira de Computacao:
+% A4, 12pt, fonte Times, bloco de titulo/autores/afiliacao centralizado,
+% ambientes "resumo" e "abstract", secoes numeradas em negrito.
+% ============================================================================
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{sbc-template}[2026/06/29 Estilo SBC (reproducao)]
+
+\RequirePackage[a4paper,top=3.5cm,bottom=2.5cm,left=3.0cm,right=3.0cm]{geometry}
+\RequirePackage{mathptmx}            % Times para texto e matematica
+\RequirePackage[T1]{fontenc}
+\RequirePackage{indentfirst}
+\RequirePackage{graphicx}
+\RequirePackage{titlesec}
+\RequirePackage{caption}
+
+% ------------------------------------------------------------- espacamento
+\setlength{\parindent}{1.25cm}
+\setlength{\parskip}{0pt}
+\renewcommand{\baselinestretch}{1.0}
+
+% ------------------------------------------------------------- secoes
+\titleformat{\section}{\large\bfseries}{\thesection.}{0.5em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection.}{0.5em}{}
+\titleformat{\subsubsection}{\normalsize\bfseries}{\thesubsubsection.}{0.5em}{}
+\titlespacing*{\section}{0pt}{12pt}{6pt}
+\titlespacing*{\subsection}{0pt}{10pt}{4pt}
+
+% ------------------------------------------------------------- legendas
+\captionsetup{font=small,labelfont=bf,labelsep=period}
+
+% ------------------------------------------------------------- bloco de titulo
+% \address{...} guarda a afiliacao/endereco/emails
+\newcommand{\@sbcaddress}{}
+\newcommand{\address}[1]{\renewcommand{\@sbcaddress}{#1}}
+
+\renewcommand{\maketitle}{%
+  \begin{center}
+    {\Large\bfseries \@title \par}
+    \vspace{1.2em}
+    {\large \@author \par}
+    \vspace{0.6em}
+    {\normalsize \@sbcaddress \par}
+  \end{center}
+  \vspace{1.0em}
+}
+
+% ------------------------------------------------------------- resumo / abstract
+\newenvironment{resumo}%
+  {\begin{center}\textbf{Resumo}\end{center}\begin{quotation}\small}%
+  {\end{quotation}}
+\renewenvironment{abstract}%
+  {\begin{center}\textbf{Abstract}\end{center}\begin{quotation}\small}%
+  {\end{quotation}}
+
+% citacao em estilo numerico ja vem do natbib/bibtex no main.tex
+\endinput

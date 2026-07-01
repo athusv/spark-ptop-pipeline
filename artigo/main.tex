@@ -1,0 +1,565 @@
+\documentclass[12pt]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[brazil]{babel}
+\usepackage{sbc-template}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage[round]{natbib}
+\usepackage{tikz}
+\usetikzlibrary{shapes.geometric, arrows.meta, positioning}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+
+\graphicspath{{figuras/}}
+
+\title{Paralelização com Apache Spark de um \emph{pipeline} de geração de
+instâncias para roteamento de patrulhamento policial}
+
+\author{Athus M. V. Vasconcelos}
+
+\address{Instituto de Computação -- Universidade Federal de Alagoas (UFAL)\\
+Maceió -- AL -- Brasil\\
+\texttt{athmv@ic.ufal.br}}
+
+\begin{document}
+\maketitle
+
+\begin{resumo}
+A geração de instâncias para problemas de roteamento de patrulhamento policial a
+partir de dados criminais reais envolve etapas computacionalmente custosas, em
+especial a construção de um grafo de visibilidade de complexidade quadrática sobre
+as interseções viárias. Este trabalho apresenta um experimento de processamento
+analítico em larga escala que reescreve esse \emph{pipeline} de pré-processamento
+sobre o \emph{framework} Apache Spark, preservando exatamente a lógica original e
+paralelizando suas etapas pesadas. Utilizando dados reais de criminalidade de
+Maceió-AL, avaliamos ingestão, particionamento, paralelismo e escalabilidade. Os
+resultados mostram que a construção do grafo de visibilidade, o trecho quadrático,
+domina o custo na área analisada e é acelerada em até $5{,}8\times$ sobre a versão
+serial com 16 núcleos; um estudo de \emph{crossover} confirma que essa vantagem
+\emph{cresce} com o tamanho do problema (de $3{,}1\times$ a $6{,}9\times$). Na
+\emph{pipeline} completa, porém, o ganho fim-a-fim fica limitado a $1{,}45\times$ por
+uma etapa de seleção intrinsecamente serial, uma ilustração concreta da Lei de Amdahl.
+\end{resumo}
+
+\begin{abstract}
+Generating instances for police patrol routing problems from real crime data
+involves computationally expensive steps, notably the construction of a
+quadratic-complexity visibility graph over street intersections. This work presents
+a large-scale analytical processing experiment that rewrites this preprocessing
+pipeline on top of the Apache Spark framework, preserving the original logic exactly
+while parallelizing its heavy steps. Using real crime data from Maceió, Brazil, we
+evaluate ingestion, partitioning, parallelism, and scalability. Results show that
+the visibility-graph construction, the quadratic step, dominates the cost in the
+analyzed area and is accelerated by up to 5.8$\times$ over the serial version with
+16 cores; a crossover study confirms that this advantage \emph{grows} with problem
+size (from 3.1$\times$ to 6.9$\times$). On the full pipeline, however, the end-to-end
+gain is bounded to 1.45$\times$ by an intrinsically serial selection step, a concrete
+illustration of Amdahl's Law.
+\end{abstract}
+
+% ============================================================================
+\newpage
+\section{Introdução}
+
+A segurança pública é um dos principais desafios do Estado brasileiro. Segundo o
+\citet{fbsp2025}, os investimentos na área permanecem aquém da demanda, o que reforça
+a necessidade de estratégias que empreguem de forma mais eficiente os recursos
+operacionais disponíveis. Em nível tático, essa necessidade se manifesta no
+planejamento do patrulhamento preventivo, em que um número limitado de viaturas deve
+cobrir áreas urbanas extensas e com padrões criminais heterogêneos.
+
+Esse planejamento pode ser modelado como um problema de roteamento com coleta de
+prêmios, em que se prioriza a visita a regiões de maior incidência criminal sob
+restrições de tempo e de frota~\citep{archetti2014vrp}. Em particular, o
+\emph{Team Orienteering Problem} (TOP)~\citep{chao1996top} e suas variantes aplicadas
+ao policiamento~\citep{vidigal2024ils,mousapour2025} têm sido empregados para gerar
+rotas que maximizam a cobertura de \emph{hotspots} criminais, cujo efeito dissuasório
+é bem documentado na literatura de policiamento~\citep{koper1995,braga2012,sherman2014}.
+
+Antes de resolver o problema de otimização, contudo, é preciso \emph{construir a
+instância}: transformar um histórico bruto de ocorrências georreferenciadas em uma
+estrutura compacta (vértices, pontuações e matriz de distâncias) adequada ao
+\emph{solver}. Esse pré-processamento, descrito por~\citet{castro2025riv}, envolve a
+associação de cada ocorrência à malha viária, a ponderação por relevância, a
+construção de um \emph{grafo de visibilidade} entre interseções e a seleção de um
+subconjunto representativo. A etapa de visibilidade é o gargalo: sua complexidade é
+quadrática no número de interseções candidatas e, sobre dados reais de uma cidade,
+torna-se a parcela dominante do tempo total.
+
+Este trabalho aborda esse gargalo sob a ótica de \textbf{processamento de dados em
+larga escala}. A contribuição é um experimento que reescreve o \emph{pipeline} de
+geração de instâncias sobre o \textbf{Apache Spark}~\citep{zaharia2016spark},
+distribuindo as etapas custosas (ingestão e enriquecimento dos dados criminais e a
+construção do grafo de visibilidade) sem alterar o resultado produzido pela versão
+serial original. Avaliam-se, com dados reais de Maceió-AL, os aspectos centrais da
+disciplina: ingestão e volume, particionamento, paralelismo e escalabilidade.
+Discutem-se ainda, à luz da Lei de Amdahl~\citep{amdahl1967}, os limites práticos da
+distribuição: mostra-se que ela compensa apenas acima de uma massa crítica de
+trabalho e que, abaixo dela, o \emph{overhead} de coordenação pode torná-la mais
+lenta que uma implementação serial otimizada.
+
+O \emph{pipeline} aqui tratado não é apenas um exercício acadêmico. Ele integra o
+\textbf{COP} (\emph{Coruja Optimizer Patrol}), uma ferramenta de apoio à decisão para
+roteamento de patrulhamento em desenvolvimento no âmbito do Programa Coruja,
+iniciativa da Secretaria de Estado da Segurança Pública de Alagoas (SSP-AL) voltada à
+integração de tecnologia ao combate à criminalidade no
+estado~\citep{governoalagoas2025coruja,santos2023coruja}. O acesso à base de dados
+reais utilizada decorre dessa parceria. Acelerar a geração de instâncias tem, portanto,
+valor operacional: quanto mais rápido o sistema as produz, mais regiões, turnos e
+configurações de frota podem ser otimizados no mesmo intervalo de tempo. Essa é a
+motivação para tratar o problema como uma questão de processamento de dados em larga
+escala.
+
+O restante do artigo está organizado da seguinte forma. A Seção~\ref{sec:fund}
+apresenta os conceitos necessários. A Seção~\ref{sec:metodo} descreve a base de dados
+e a arquitetura da \emph{pipeline} paralela. A Seção~\ref{sec:result} reporta e
+discute os resultados de escalabilidade. A Seção~\ref{sec:conc} conclui o trabalho.
+
+% ============================================================================
+\section{Fundamentação}
+\label{sec:fund}
+
+\subsection{Geração de instâncias para o roteamento de patrulhamento}
+
+A aplicação adotada como cenário é o \emph{Police Team Orienteering Problem}
+(PTOP)~\citep{vasconcelos2025tcc}, uma variante do TOP voltada ao patrulhamento
+preventivo. Para os fins deste trabalho, interessa não a resolução do PTOP em si, mas
+a \emph{construção de suas instâncias} a partir de dados criminais, descrita
+por~\citet{castro2025riv}. O processo encadeia: (i) \textbf{tratamento dos dados}, com
+limpeza e associação de cada ocorrência à interseção viária mais próxima
+(\emph{snap}); (ii) \textbf{ponderação}, atribuindo uma pontuação a cada
+interseção conforme a relevância criminal, com decaimento temporal; (iii)
+\textbf{grafo de visibilidade}, em que duas interseções são consideradas mutuamente
+visíveis se estão a até $250$\,m e aproximadamente alinhadas por uma via, o que exige,
+para cada candidata, uma busca pela interseção mais próxima na malha viária e a
+verificação angular contra todas as demais (custo quadrático); (iv) \textbf{conjunto
+dominante mínimo}, resolvido por programação linear inteira, que seleciona o menor
+subconjunto de interseções capaz de ``enxergar'' todas as outras; (v)
+\textbf{redistribuição de pontuação} das não selecionadas para as selecionadas; e
+(vi) \textbf{montagem da instância} (pontuações e matriz de distâncias). A malha
+viária é obtida do OpenStreetMap por meio da biblioteca OSMnx~\citep{boeing2017osmnx}.
+
+\subsection{Apache Spark}
+
+O Apache Spark~\citep{zaharia2016spark} é um \emph{framework} de processamento
+distribuído que generaliza o modelo MapReduce~\citep{dean2008mapreduce} por meio de
+coleções distribuídas e imutáveis (\emph{Resilient Distributed Datasets}, RDDs) e de
+uma API de mais alto nível baseada em \emph{DataFrames}. O programa é descrito no
+\emph{driver}, que distribui o trabalho em \emph{tarefas} executadas pelos
+\emph{workers}; os dados são divididos em \textbf{partições}, e o grau de paralelismo
+é determinado pelo número de partições e de núcleos disponíveis. No modo local
+(\texttt{local[$k$]}), os \emph{workers} são processos na mesma máquina, o que permite
+estudar escalabilidade variando $k$.
+
+Dois mecanismos são centrais a este trabalho. O primeiro é a transmissão de variáveis
+de apoio a todos os \emph{workers} por meio de \emph{broadcast}, evitando reenviá-las
+a cada tarefa. O segundo é a aplicação de código Python arbitrário por partição,
+via \texttt{mapInPandas} (sobre \emph{DataFrames}) ou \texttt{map} (sobre RDDs),
+o que possibilita encapsular as funções já existentes da \emph{pipeline} serial e
+distribuí-las sem reescrevê-las. Há, porém, um custo: a serialização de tarefas, a
+inicialização do interpretador Python em cada \emph{worker} e a comunicação
+JVM$\leftrightarrow$Python introduzem \emph{overhead} fixo por execução.
+
+\subsection{Escalabilidade e a Lei de Amdahl}
+
+A Lei de Amdahl~\citep{amdahl1967} estabelece que o ganho máximo de uma paralelização
+é limitado pela fração serial do trabalho: se uma fração $f$ é estritamente serial, o
+\emph{speedup} com $p$ processadores é $1/\big(f + (1-f)/p\big)$. Em sistemas reais,
+soma-se a esse limite o \emph{overhead} de coordenação, que cresce com $p$ e pode
+dominar quando a tarefa paralela é pequena. Esses dois fatores, a fração serial e o
+\emph{overhead}, norteiam a análise dos resultados na Seção~\ref{sec:result}.
+
+\subsection{Trabalhos relacionados}
+
+O ponto de partida direto deste trabalho é o \emph{pipeline} serial de geração de
+instâncias do PTOP desenvolvido por~\citet{castro2025riv}, fruto de um projeto de
+iniciação científica do qual participamos em colaboração, no qual foram
+propostas e implementadas as seis etapas descritas na Seção~\ref{sec:fund}: da
+limpeza dos dados criminais até a montagem da instância \texttt{.json} consumida
+pelo \emph{solver} ILS. A heurística ILS que resolve o PTOP é descrita
+em~\citet{vasconcelos2025tcc}; para os fins deste artigo, importa que cada execução
+do \emph{solver} requer uma instância gerada pela \emph{pipeline}, de modo que
+qualquer ganho de tempo nessa fase se multiplica quando se avaliam múltiplas regiões,
+janelas temporais ou configurações de frota em lote.
+
+O presente trabalho parte da \emph{pipeline} serial de~\citet{castro2025riv} e a
+reescreve sobre o Apache Spark~\citep{zaharia2016spark}, herdeiro do
+MapReduce~\citep{dean2008mapreduce}, para distribuir suas etapas custosas. A
+motivação é dupla: (i) reduzir o tempo de geração das instâncias individualmente,
+explorando o paralelismo nas etapas $O(n^2)$; e (ii) possibilitar a execução em lote
+de múltiplas instâncias (com diferentes recortes geográficos ou parâmetros),
+distribuindo as chamadas ao \emph{solver} entre os \emph{workers}, o que seria
+impraticável de forma puramente serial para volumes maiores. A análise crítica da
+distribuição, incluindo quando o \emph{overhead} torna o Spark contraproducente,
+constitui a contribuição central em relação ao trabalho de base.
+
+% ============================================================================
+\section{Metodologia}
+\label{sec:metodo}
+
+\subsection{Base de dados}
+
+Utilizou-se a base de Comunicações de Violência e Criminalidade Patrimonial (CVP) do
+estado de Alagoas, referente ao período de 2019 a 2024, contendo ocorrências
+georreferenciadas (latitude, longitude, data/hora e natureza). Após a leitura,
+$50.154$ registros foram efetivamente \emph{parseados}. A limpeza removeu duplicatas
+e coordenadas inválidas, e restringiu-se a análise ao município de Maceió, resultando
+em $30.647$ ocorrências. Trata-se, portanto, de \textbf{dados reais}, em conformidade
+com a orientação do trabalho, disponibilizados pela parceria com a SSP-AL no âmbito do
+Programa Coruja~\citep{governoalagoas2025coruja}. São os mesmos dados que alimentam o
+sistema em operação, o que reforça a relevância prática de um \emph{pipeline} eficiente.
+
+Embora o volume absoluto ($\sim$50\,mil registros) seja modesto frente a cenários
+típicos de \emph{big data}, ele corresponde ao histórico real de uma cidade inteira. O
+estudo de \emph{crossover} (Seção~\ref{sec:result}) mostra que os ganhos de
+paralelização se acentuam com o crescimento de $n$, indicando que cidades com malha
+viária e histórico criminal maiores, como São Paulo ou Rio de Janeiro, se
+beneficiariam ainda mais da distribuição, sem alteração do código da \emph{pipeline}.
+
+Por se tratar de dados sensíveis, os registros individuais foram usados apenas no
+pré-processamento interno; este artigo reporta somente estatísticas agregadas, sem
+informação pessoal identificável, coordenadas pontuais ou endereços.
+
+\subsection{Arquitetura da \emph{pipeline} paralela}
+
+A \emph{pipeline} foi organizada em três camadas, ilustradas na
+Figura~\ref{fig:arq} e descritas a seguir. O princípio de projeto foi
+\textbf{preservar a lógica serial original}: as versões distribuídas invocam
+exatamente as mesmas funções de domínio (associação à malha, verificação angular,
+cálculo de distância), apenas encapsuladas em operações Spark. Assim, garante-se que a
+instância produzida pela versão paralela é idêntica à da versão serial, que serve de
+linha de base (\emph{baseline}) nos experimentos.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  node distance=0.55cm and 0.9cm, font=\small,
+  bloco/.style={rectangle, rounded corners, draw=black, fill=blue!6,
+                text width=3.3cm, align=center, minimum height=1.05cm},
+  spark/.style={bloco, fill=orange!15, draw=orange!60!black},
+  seta/.style={-{Latex[length=2mm]}, thick}]
+  \node[bloco] (csv) {CSV CVP\\(50k registros)};
+  \node[spark, right=of csv] (snap) {\textbf{C1: Ingestão}\\\emph{snap} + pontuação\\\footnotesize(Spark: \texttt{mapInPandas})};
+  \node[spark, right=of snap] (vis) {\textbf{C2: Visibilidade}\\grafo $O(n^2)$\\\footnotesize(Spark: RDD + \emph{broadcast})};
+  \node[bloco, below=of vis] (mds) {C2: Conj.\ dominante\\+ redistribuição\\\footnotesize(serial)};
+  \node[bloco, left=of mds] (inst) {C2: Matriz +\\instância \texttt{.json}\\\footnotesize(serial)};
+  \node[spark, left=of inst] (ils) {\textbf{C3: \emph{Solver} ILS}\\\footnotesize(Spark distribui lote)};
+  \draw[seta] (csv) -- (snap);
+  \draw[seta] (snap) -- (vis);
+  \draw[seta] (vis) -- (mds);
+  \draw[seta] (mds) -- (inst);
+  \draw[seta] (inst) -- (ils);
+\end{tikzpicture}
+\caption{Arquitetura da \emph{pipeline} em três camadas. Em destaque (laranja), as
+etapas paralelizadas no Spark; em azul, as etapas mantidas seriais.}
+\label{fig:arq}
+\end{figure}
+
+\paragraph{Camada 1 -- Ingestão e enriquecimento.}
+Lê o CSV bruto, executa a limpeza e calcula a pontuação por decaimento temporal. A
+etapa de \emph{snap}, que associa cada uma das dezenas de milhares de ocorrências à
+interseção viária mais próxima, é distribuída via \texttt{mapInPandas}: cada
+partição constrói uma vez a malha de busca espacial (uma \emph{BallTree} sobre a rede
+viária refinada) e processa seu lote de ocorrências. Em seguida, agregam-se as
+ocorrências por interseção. Por construir uma estrutura volumosa em memória por
+\emph{worker}, o número de partições dessa etapa é limitado, para evitar exaustão de
+memória sem prejuízo do resultado.
+
+\paragraph{Camada 2 -- Geração da instância.}
+Filtram-se as interseções candidatas (acima da média de ocorrências) e constrói-se o
+\textbf{grafo de visibilidade}. Esta é a etapa $O(n^2)$ e o foco da paralelização: a
+lista de candidatas é distribuída em um RDD e, para cada candidata, calcula-se em
+paralelo o conjunto de interseções visíveis, reaproveitando o grafo viário transmitido
+por \emph{broadcast}. As etapas subsequentes, o conjunto dominante mínimo (programação
+inteira) e a redistribuição de pontuação, são intrinsecamente sequenciais e
+mantiveram-se seriais. A matriz de distâncias, por incidir sobre o conjunto já
+reduzido (algumas centenas de vértices) e ser barata por par, é calculada serialmente,
+pois sua paralelização agregaria apenas \emph{overhead} (Seção~\ref{sec:result}). O
+Algoritmo~\ref{alg:vis} resume a construção paralela do grafo de visibilidade.
+
+\begin{algorithm}[ht]
+\caption{Construção paralela do grafo de visibilidade}
+\label{alg:vis}
+\begin{algorithmic}[1]
+\State \textbf{Entrada:} candidatas $C$, grafo viário $G$, polígono $P$, raio $r$
+\State transmitir $G$, $C$ e coordenadas por \emph{broadcast} aos \emph{workers}
+\State particionar $C$ em um RDD
+\ForAll{$c \in C$ \textbf{em paralelo}}
+  \State $u \gets$ interseção de $G$ mais próxima de $c$;\; $A \gets$ vizinhos de $u$
+  \ForAll{$c' \in C,\; c' \neq c$}
+    \If{$\mathrm{dist}(c,c') \le r$ \textbf{e} alinhamento angular de $c'$ via algum apoio em $A$}
+      \State marcar $c'$ como visível por $c$
+    \EndIf
+  \EndFor
+\EndFor
+\State coletar pares; aplicar simetria \emph{(serial, $O(|C|)$)}
+\State \textbf{Saída:} lista de adjacência de visibilidade
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph{Camada 3 -- Execução do \emph{solver}.}
+A instância gerada é resolvida pelo \emph{solver} de roteamento. Quando há um lote de
+instâncias, o Spark distribui as execuções entre os \emph{workers}, no mesmo padrão
+empregado para os demais estágios.
+
+\subsection{Ambiente experimental}
+
+Os experimentos foram executados em uma máquina local com processador Intel Core
+i5-12500H (12 núcleos físicos / 16 lógicos), 16\,GB de RAM, Windows~11 e
+Python~3.11, com PySpark 4.1 em modo \texttt{local[$k$]} e Java~21. A malha viária de Maceió foi obtida uma
+única vez e persistida localmente, de modo que todas as execuções ocorrem
+\emph{offline}, sem dependência de serviços externos. Isso favorece a
+reprodutibilidade e isola a medição do efeito de rede. Cada experimento de
+escalabilidade foi executado em processos independentes, garantindo um contexto Spark
+novo a cada configuração de núcleos.
+
+% ============================================================================
+\section{Resultados e Discussão}
+\label{sec:result}
+
+\subsection{Caracterização do volume}
+
+A Tabela~\ref{tab:volume} resume a redução de volume ao longo da \emph{pipeline}: dos
+registros brutos até a instância final compacta. O afunilamento evidencia o papel do
+pré-processamento, que reduz $30.647$ ocorrências a uma instância de $637$ vértices,
+bem como o ponto em que o custo quadrático incide, sobre as $1.581$ candidatas do grafo
+de visibilidade.
+
+\begin{table}[ht]
+\centering
+\caption{Redução de volume ao longo da \emph{pipeline} (recorte de Maceió).}
+\label{tab:volume}
+\begin{tabular}{lr}
+\toprule
+Etapa & Quantidade \\
+\midrule
+Registros brutos lidos & 50.154 \\
+Ocorrências válidas em Maceió & 30.647 \\
+Interseções (após \emph{snap} e agregação) & 7.811 \\
+Candidatas do grafo de visibilidade & 1.581 \\
+Vértices da instância final & 637 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Tempo por etapa e o gargalo}
+
+A Tabela~\ref{tab:etapas} apresenta os tempos por etapa na versão serial e no Spark
+com 16 núcleos, e a Figura~\ref{fig:etapas} os ilustra (escala logarítmica).
+Confirma-se que a \textbf{visibilidade} é a etapa dominante e a principal beneficiária
+da paralelização, caindo de $394{,}9$\,s para $68{,}5$\,s; o \emph{snap}, embora
+processe grande volume, é dominado pelo custo fixo de construir a malha de busca por
+\emph{worker} e fica até mais lento no Spark; e a matriz de distâncias é desprezível.
+
+\begin{table}[ht]
+\centering
+\caption{Tempo (s) por etapa: serial \emph{versus} Spark \texttt{local[16]}.}
+\label{tab:etapas}
+\begin{tabular}{lrr}
+\toprule
+Etapa & Serial & Spark \texttt{local[16]} \\
+\midrule
+\emph{Snap} (Camada 1) & 9{,}78 & 32{,}88 \\
+Visibilidade (Camada 2) & 394{,}88 & 68{,}46 \\
+Matriz de distâncias (Camada 2) & 0{,}27 & 0{,}27 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.62\textwidth]{fig_tempo_etapas.pdf}
+\caption{Tempo por etapa: serial \emph{versus} Spark \texttt{local[16]}.}
+\label{fig:etapas}
+\end{figure}
+
+\subsection{Escalabilidade por número de núcleos}
+
+Fixado o problema (as $1.581$ candidatas dentro da região), variou-se o número de
+núcleos do Spark. A Tabela~\ref{tab:cores} e a Figura~\ref{fig:cores} reportam o tempo
+da etapa de visibilidade. Já com um único núcleo o Spark ($350{,}3$\,s) praticamente
+iguala o \emph{baseline} serial ($394{,}9$\,s); a diferença de cerca de $13\%$ reflete
+a menor pressão de memória e de coleta de lixo do processo \emph{worker} frente ao laço
+Pandas único. A partir daí, o tempo cai de forma consistente até $68{,}5$\,s em 16
+núcleos, um \emph{speedup} de $5{,}8\times$ sobre o serial e de $5{,}1\times$ sobre
+\texttt{local[1]}. O ganho é quase linear em poucos núcleos e satura nos maiores,
+quando o \emph{overhead} de coordenação passa a pesar mais que o trabalho útil ganho
+por partição.
+
+\begin{table}[ht]
+\centering
+\caption{Visibilidade: tempo e \emph{speedup} variando os núcleos ($n=1.581$).}
+\label{tab:cores}
+\begin{tabular}{lrrr}
+\toprule
+Configuração & Tempo (s) & \emph{Speedup} vs.\ serial & \emph{Speedup} vs.\ \texttt{local[1]} \\
+\midrule
+serial            & 394{,}88 & 1{,}00$\times$ & -- \\
+\texttt{local[1]} & 350{,}32 & 1{,}13$\times$ & 1{,}00$\times$ \\
+\texttt{local[2]} & 180{,}00 & 2{,}19$\times$ & 1{,}95$\times$ \\
+\texttt{local[4]} & 110{,}88 & 3{,}56$\times$ & 3{,}16$\times$ \\
+\texttt{local[8]} & 84{,}05 & 4{,}70$\times$ & 4{,}17$\times$ \\
+\texttt{local[16]}& 68{,}46 & 5{,}77$\times$ & 5{,}12$\times$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.6\textwidth]{fig_speedup_cores.pdf}
+\caption{\emph{Speedup} da visibilidade em relação a \texttt{local[1]}, comparado ao
+ideal linear.}
+\label{fig:cores}
+\end{figure}
+
+\subsection{Estudo de \emph{crossover}: escalabilidade com o tamanho do problema}
+
+Como a vantagem do Spark depende da massa de trabalho, conduziu-se um estudo de
+\emph{crossover}: variou-se o número $n$ de candidatas processadas pela visibilidade,
+selecionando as $n$ interseções de maior incidência criminal no município de Maceió, e
+mediu-se a versão serial contra o Spark com 16 núcleos. A Tabela~\ref{tab:crossover} e
+a Figura~\ref{fig:crossover} mostram um dos principais resultados do trabalho: como o
+tempo serial é $O(n^2)$ enquanto o Spark amortiza seu \emph{overhead} fixo sobre mais
+trabalho, o \emph{speedup} \textbf{cresce} com $n$, passando de $3{,}1\times$ em $n=500$
+para $6{,}9\times$ em $n=2.000$. Confirma-se, empiricamente, que o ponto de equilíbrio
+favorece cada vez mais a distribuição à medida que a instância cresce.
+
+\begin{table}[ht]
+\centering
+\caption{\emph{Crossover}: visibilidade serial \emph{versus} Spark \texttt{local[16]}.}
+\label{tab:crossover}
+\begin{tabular}{rrrr}
+\toprule
+$n$ candidatas & Serial (s) & Spark \texttt{local[16]} (s) & \emph{Speedup} \\
+\midrule
+500   & 125{,}07 & 40{,}71  & 3{,}07$\times$ \\
+1.000 & 233{,}16 & 48{,}55  & 4{,}80$\times$ \\
+2.000 & 726{,}29 & 105{,}33 & 6{,}90$\times$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.62\textwidth]{fig_crossover.pdf}
+\caption{\emph{Crossover}: o \emph{speedup} cresce com o tamanho do problema.}
+\label{fig:crossover}
+\end{figure}
+
+\subsection{Comparação Pandas/serial \emph{versus} Spark e execução fim-a-fim}
+
+A linha de base serial corresponde a uma implementação em Pandas/Python puro, sem
+qualquer custo de distribuição. A Figura~\ref{fig:tempocores} contrasta o tempo da
+visibilidade do Spark, variando os núcleos, com essa referência serial (linha
+tracejada): na área ampliada, todas as configurações distribuídas ficam bem abaixo do
+serial, ao contrário do que ocorreria em instâncias pequenas, em que o \emph{overhead}
+do Spark não se paga. A Tabela~\ref{tab:e2e} estende a comparação para a \emph{pipeline}
+de geração completa, serial \emph{versus} \texttt{local[16]}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.6\textwidth]{fig_tempo_cores.pdf}
+\caption{Tempo da visibilidade no Spark por número de núcleos, com a referência
+serial (linha tracejada).}
+\label{fig:tempocores}
+\end{figure}
+
+\begin{table}[ht]
+\centering
+\caption{Execução fim-a-fim da \emph{pipeline} de geração: serial \emph{versus} Spark
+\texttt{local[16]} (em segundos).}
+\label{tab:e2e}
+\begin{tabular}{lrr}
+\toprule
+Etapa & Serial & Spark \texttt{local[16]} \\
+\midrule
+Camada 1 -- ingestão + \emph{snap} & 9{,}78 & 32{,}88 \\
+Camada 2 -- visibilidade & 394{,}88 & 68{,}46 \\
+Camada 2 -- conj.\ dominante + redistribuição & 571{,}33 & 571{,}33 \\
+Camada 2 -- matriz de distâncias & 0{,}27 & 0{,}27 \\
+\midrule
+Total (geração) & 976{,}26 & 672{,}94 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Embora a visibilidade seja acelerada em $5{,}8\times$, o ganho fim-a-fim cai para
+$1{,}45\times$ ($976$\,s \emph{versus} $673$\,s). A causa é a seleção do conjunto
+dominante por programação inteira, que permanece serial e passa a custar $\approx
+571$\,s na instância ampliada, tornando-se a nova fração serial dominante. É um exemplo
+direto da Lei de Amdahl: ao paralelizar agressivamente o gargalo quadrático, o limite
+do ganho global desloca-se para a próxima etapa não paralelizada. A instância final
+($637$ vértices) é gerada de forma totalmente reprodutível e \emph{offline}, e a
+resolução pelo \emph{solver} ILS (Camada 3) ocorre em separado, distribuída pelo Spark
+quando há um lote de instâncias.
+
+\subsection{Discussão crítica}
+
+Os experimentos permitem quatro conclusões, alinhadas à Lei de Amdahl e ao
+\emph{overhead} de distribuição. \textbf{Primeiro}, a etapa $O(n^2)$ de visibilidade é
+o alvo legítimo da paralelização: na área ampliada ela domina o custo e o Spark a
+reduz de $394{,}9$\,s para $68{,}5$\,s ($5{,}8\times$ em 16 núcleos), com vantagem que
+ainda cresce com o tamanho do problema, o regime de interesse em larga escala.
+\textbf{Segundo}, nem toda etapa se beneficia: o \emph{snap} é dominado por um custo
+fixo de \emph{setup} (a construção da malha de busca por \emph{worker}), tornando-se
+mais lento no Spark; e a matriz de distâncias é pequena demais após a seleção, de modo
+que distribuí-la só adiciona \emph{overhead} de \emph{job}. Esse contraste ilustra que
+``distribuir tudo'' é contraproducente. \textbf{Terceiro}, o particionamento é uma
+decisão de projeto crítica: limitar as partições da etapa de \emph{snap} foi necessário
+para conter o consumo de memória, enquanto a visibilidade beneficia-se de mais
+partições. \textbf{Quarto}, acelerar o gargalo apenas desloca o teto: com a
+visibilidade $5{,}8\times$ mais rápida, a seleção do conjunto dominante (serial, $\approx
+571$\,s) emerge como a nova fração serial dominante e limita o ganho fim-a-fim a
+$1{,}45\times$, exatamente como prevê a Lei de Amdahl. Em conjunto, os resultados
+demonstram que o ganho do Spark é função da granularidade e do volume do trabalho, e
+não automático.
+
+% ============================================================================
+\section{Conclusão}
+\label{sec:conc}
+
+Este trabalho apresentou um experimento de processamento de dados em larga escala que
+reescreveu, sobre o Apache Spark, um \emph{pipeline} real de geração de instâncias
+para roteamento de patrulhamento policial, preservando integralmente sua lógica e
+distribuindo suas etapas custosas. Sobre dados criminais reais de Maceió-AL,
+mostrou-se que a etapa quadrática de construção do grafo de visibilidade é acelerada
+em até $5{,}8\times$ em 16 núcleos e que sua vantagem sobre a versão serial cresce com
+o tamanho do problema (até $6{,}9\times$), ao passo que etapas dominadas por custo fixo
+ou intrinsecamente seriais, como a seleção do conjunto dominante, limitam o ganho
+fim-a-fim a $1{,}45\times$, reafirmando a Lei de Amdahl. A principal lição é que a
+paralelização compensa acima de uma massa crítica de trabalho, exige decisões
+cuidadosas de particionamento e tem seu ganho global limitado pela maior etapa que
+permanece serial.
+
+Mais do que um exercício de escalabilidade, o trabalho agrega valor a um sistema em
+desenvolvimento real. O \emph{pipeline} aqui paralelizado é uma das engrenagens do COP
+(\emph{Coruja Optimizer Patrol}), ferramenta de apoio à decisão construída em parceria
+com a SSP-AL~\citep{governoalagoas2025coruja} para auxiliar o planejamento do patrulhamento
+preventivo. Nesse cenário, geração e otimização não são eventos únicos: à medida que o
+sistema amadurece, espera-se gerar e resolver instâncias repetidamente, para
+diferentes bairros, turnos e tamanhos de frota, a fim de comparar cenários e apoiar
+decisões operacionais. É nesse regime de execução \emph{em lote} que os ganhos
+demonstrados se traduzem em benefício prático: reduzir o tempo de geração de cada
+instância e distribuir as execuções do \emph{solver} entre os \emph{workers} permite
+explorar um espaço muito maior de configurações no mesmo orçamento de tempo,
+acelerando a obtenção de rotas de patrulhamento de boa qualidade. Uma infraestrutura
+de dados mais eficiente faz a otimização chegar mais rápido a quem dela depende,
+contribuindo para o uso mais racional dos recursos, sempre escassos, da segurança
+pública.
+
+Como trabalhos futuros, destacam-se: a execução em \emph{cluster} multi-nó (para além
+do modo local), aproximando o experimento da escala de produção do COP; a transmissão
+da malha de busca por \emph{broadcast} em vez de sua reconstrução por \emph{worker},
+mitigando o custo de \emph{setup} do \emph{snap}; e a ampliação do volume processado,
+com múltiplas regiões e janelas temporais, regime no qual os ganhos observados no
+estudo de \emph{crossover} tendem a se acentuar e no qual a integração plena ao sistema
+de apoio à decisão se mostra mais promissora.
+
+\bibliographystyle{apalike}
+\bibliography{refs}
+
+\end{document}

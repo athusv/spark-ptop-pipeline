@@ -1,0 +1,32 @@
+# ============================================================
+# DADOS SENSÍVEIS — NUNCA versionar (endereços, coordenadas,
+# narrativas de vítimas). Ver ARTEFATOS.md.
+# ============================================================
+CVP_INTELIGENCIA_2019_2024.csv
+*_INTELIGENCIA_*.csv
+df_ID_agrupado.csv
+saida/df_ID_agrupado.csv
+
+# ------------------------------------------------------------
+# Componentes PRIVADOS do projeto (não redistribuíveis)
+# ------------------------------------------------------------
+cop-middleware/
+Algoritmo ILS COP*/
+
+# ------------------------------------------------------------
+# Ambiente e artefatos de build
+# ------------------------------------------------------------
+.venv/
+venv/
+env/
+__pycache__/
+*.pyc
+
+# LaTeX (mantém apenas .tex, .bib, .sty, .pdf final)
+*.aux
+*.bbl
+*.blg
+*.out
+*.toc
+*.log
+_build.log

@@ -1,0 +1,17 @@
+# Dependências Python da pipeline (Camadas 1 e 2) e das figuras.
+# Testado com Python 3.11.
+pyspark==4.1.2
+pandas
+geopy
+osmnx
+networkx
+pulp
+scikit-learn
+matplotlib
+
+# Observação: a execução fim-a-fim depende também de dois componentes
+# PRIVADOS, não incluídos neste repositório (ver ARTEFATOS.md):
+#   - cop-middleware/  (gerador de instâncias real)
+#   - base de dados CVP (dado sensível)
+# Sem eles, ainda é possível regenerar as figuras a partir dos CSVs
+# agregados em resultados/ (requer apenas matplotlib).

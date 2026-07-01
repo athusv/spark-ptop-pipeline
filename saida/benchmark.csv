@@ -1,0 +1,7 @@
+config,cores,snap_s,visibilidade_s,matriz_s,speedup_visibilidade,candidatas,numVertex
+serial,0,9.78,394.88,0.27,1.0,1581,637
+local[1],1,,350.32,0.27,1.13,1581,637
+local[2],2,,180.0,0.27,2.19,1581,637
+local[4],4,,110.88,0.27,3.56,1581,637
+local[8],8,,84.05,0.27,4.7,1581,637
+local[16],16,32.88,68.46,0.27,5.77,1581,637
